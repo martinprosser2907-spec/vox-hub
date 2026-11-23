@@ -72,7 +72,7 @@ async function buildRecipients(groups, extra) {
       const reqs = await db().collection("esign_signature_requests").where("status", "==", "signed").get();
       for (const r of reqs.docs) {
         if (r.data().hidden) continue;
-        if (!/pledge/i.test(r.data().title || "")) continue;
+        if (!/pledge/i.test(r.data().documentTitle || r.data().title || "")) continue;
         const parties = await r.ref.collection("parties").get();
         parties.forEach(p => {
           const q = p.data() || {};
