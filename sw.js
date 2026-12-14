@@ -8,7 +8,7 @@
 //
 // Adapted from the Calla employee portal.
 // ---------------------------------------------------------------------------
-const VERSION = "vox-hub-v1";
+const VERSION = "vox-hub-v2";
 
 self.addEventListener("install",  () => self.skipWaiting());
 
@@ -30,8 +30,16 @@ function cacheable(req) {
 
 self.addEventListener("fetch", (e) => {
   if (!cacheable(e.request)) return;
+  // cache:"no-cache" makes the browser check with the server every time
+  // (a cheap "has it changed?" question) instead of trusting its own HTTP
+  // cache for ten minutes. Without it, "network first" could still hand out
+  // yesterday's script, and a plain refresh would not fix it. A page load
+  // ("navigate") cannot be given options, so it goes as it is.
+  const live = e.request.mode === "navigate"
+    ? fetch(e.request)
+    : fetch(e.request, { cache: "no-cache" });
   e.respondWith(
-    fetch(e.request)
+    live
       .then(res => {
         const copy = res.clone();
         caches.open(VERSION).then(c => c.put(e.request, copy)).catch(() => {});

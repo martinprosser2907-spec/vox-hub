@@ -50,7 +50,7 @@ beforeAll(async () => {
 afterAll(() => { if (dir) rmSync(dir, { recursive: true, force: true }); });
 
 const DOCS = [
-  { id: "a", title: "SG pack", folder: "Meetings and papers", access: "steering", kind: "file", url: "#" },
+  { id: "a", title: "SG pack", folder: "Meetings and papers", subfolder: "Steering Group packs", access: "steering", kind: "file", url: "#" },
   { id: "b", title: "Grant draft", folder: "Funding and finance", access: "admin", kind: "file", url: "#" },
   { id: "c", title: "Intro deck", folder: "Presentations", access: "everyone", kind: "file", url: "#" },
   { id: "d", title: "Stray", folder: "Somewhere old", access: "steering", kind: "file", url: "#" }
@@ -68,29 +68,54 @@ beforeEach(() => {
   globalThis.__QUERIES = []; globalThis.__UPDATES = [];
 });
 
+const folderNames = (v) => [...v.querySelectorAll("details.d-fold")].map(d => d.dataset.folder);
+
 describe("folders", () => {
-  it("groups documents in folder order, and puts an unknown folder under Other", () => {
+  it("shows each folder as a box, in folder order, with an unknown folder under Other", () => {
     const v = show("admin");
-    const labels = [...v.querySelectorAll("#d-list .label")].map(e => e.textContent.trim());
-    expect(labels).toEqual(["Meetings and papers", "Funding and finance", "Presentations", "Other"]);
+    expect(folderNames(v)).toEqual(["Meetings and papers", "Funding and finance", "Presentations", "Other"]);
+  });
+
+  it("puts a document in its subfolder inside the folder", () => {
+    const v = show("admin");
+    const box = v.querySelector('details.d-fold[data-folder="Meetings and papers"]');
+    const sub = box.querySelector("details details");
+    expect(sub.querySelector("summary").textContent).toContain("Steering Group packs");
+    expect(sub.textContent).toContain("SG pack");
+  });
+
+  it("has a jump button for every folder in use", () => {
+    const v = show("admin");
+    expect([...v.querySelectorAll("[data-jump]")].map(b => b.dataset.jump))
+      .toEqual(["Meetings and papers", "Funding and finance", "Presentations", "Other"]);
   });
 
   it("uses the folder list from settings/documents when there is one", () => {
-    globalThis.__FOLDERS = ["Presentations", "Meetings and papers"];
+    globalThis.__FOLDERS = [{ name: "Presentations", subs: ["Decks"] }, "Meetings and papers"];
     const v = show("admin");
     const picker = [...v.querySelectorAll("#d-folder option")].map(o => o.textContent);
     expect(picker).toEqual(["Presentations", "Meetings and papers"]);
-    const labels = [...v.querySelectorAll("#d-list .label")].map(e => e.textContent.trim());
-    expect(labels).toEqual(["Presentations", "Meetings and papers", "Other"]);
+    const f = v.querySelector("#d-folder"); f.value = "Presentations"; f.dispatchEvent(new Event("change"));
+    expect([...v.querySelectorAll("#d-sub option")].map(o => o.textContent)).toEqual(["(none)", "Decks"]);
+    expect(folderNames(v)).toEqual(["Presentations", "Meetings and papers", "Other"]);
   });
 
-  it("lets VOX move a document to another folder", async () => {
+  it("lets VOX move a document to another folder, clearing its subfolder", async () => {
     const v = show("admin");
     const sel = v.querySelector('[data-move="a"]');
     sel.value = "Governance";
     sel.dispatchEvent(new Event("change"));
     await new Promise(r => setTimeout(r, 0));
-    expect(globalThis.__UPDATES).toContainEqual(["documents/a", { folder: "Governance" }]);
+    expect(globalThis.__UPDATES).toContainEqual(["documents/a", { folder: "Governance", subfolder: "" }]);
+  });
+
+  it("lets VOX move a document into a subfolder", async () => {
+    const v = show("admin");
+    const sel = v.querySelector('[data-sub="a"]');
+    sel.value = "Agendas and minutes";
+    sel.dispatchEvent(new Event("change"));
+    await new Promise(r => setTimeout(r, 0));
+    expect(globalThis.__UPDATES).toContainEqual(["documents/a", { subfolder: "Agendas and minutes" }]);
   });
 });
 

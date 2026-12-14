@@ -36,18 +36,46 @@ import {
 } from "../fb.js";
 import { esc, when, toast, tierOf } from "../ui.js";
 
-// The folders, in the order the store shows them. This is only the starting
-// list: VOX can change it without a deploy by editing settings/documents
-// ({ folders: [...] }) — the page listens to that document and redraws.
-// A document filed under a folder that is no longer on the list is shown
-// under "Other", never lost.
-const DEFAULT_FOLDERS = [
-  "Meetings and papers", "Governance", "The Pledge", "Property",
-  "Funding and finance", "Plans and timelines", "Proposals and concept",
-  "Presentations", "Brand", "Archive"
+// The folders and their subfolders, in the order the store shows them. This
+// is only the starting list: VOX can change it without a deploy by editing
+// settings/documents ({ folders: [{ name, subs: [...] }, ...] }; a plain
+// string works too, for a folder with no subfolders). The page listens to
+// that document and redraws. A document filed under a folder that is no
+// longer on the list is shown under "Other", and one in a subfolder that no
+// longer exists is shown loose in its folder — never lost.
+const DEFAULT_TREE = [
+  { name: "Meetings and papers",   subs: ["Steering Group packs", "Agendas and minutes"] },
+  { name: "Governance",            subs: ["Terms of reference", "Agreements"] },
+  { name: "The Pledge",            subs: ["Signed Pledge", "New draft", "Earlier versions"] },
+  { name: "Property",              subs: ["Building terms", "Site visits"] },
+  { name: "Funding and finance",   subs: ["Grant applications", "Contributions and invoices"] },
+  { name: "Plans and timelines",   subs: ["Process plans", "Timelines and Gantt", "Templates"] },
+  { name: "Proposals and concept", subs: ["Tenant-based proposal", "VOX proposal", "Concept brief"] },
+  { name: "Presentations",         subs: ["Introductions", "Launch decks"] },
+  { name: "Branding",              subs: ["Logos"] },
+  { name: "Archive",               subs: [] }
 ];
-let FOLDERS = [...DEFAULT_FOLDERS];
+let TREE = DEFAULT_TREE.map(f => ({ ...f, subs: [...f.subs] }));
+let FOLDERS = TREE.map(f => f.name);
 const OTHER = "Other";
+const PLEDGE = "The Pledge";
+const subsOf = (folder) => (TREE.find(f => f.name === folder) || { subs: [] }).subs;
+const slug = (s) => "f-" + String(s).toLowerCase().replace(/[^a-z0-9]+/g, "-");
+
+// Martin's rule: anything with "pledge" in its title or file name belongs in
+// The Pledge, whatever folder was picked.
+const pledgeRule = (folder, ...names) =>
+  names.some(n => /pledge/i.test(n || "")) && FOLDERS.includes(PLEDGE) ? PLEDGE : folder;
+
+function setTree(list) {
+  const t = Array.isArray(list) ? list.map(f =>
+      typeof f === "string" ? { name: f.trim(), subs: [] }
+    : f && typeof f.name === "string" ? { name: f.name.trim(),
+        subs: Array.isArray(f.subs) ? f.subs.filter(x => typeof x === "string" && x.trim()).map(x => x.trim()) : [] }
+    : null).filter(f => f && f.name) : [];
+  TREE = t.length ? t : DEFAULT_TREE.map(f => ({ ...f, subs: [...f.subs] }));
+  FOLDERS = TREE.map(f => f.name);
+}
 
 // Who can see a document. The order matters: it is the order in the picker.
 const ACCESS = [
@@ -108,6 +136,8 @@ export function render(view, ctx) {
           <label class="field" style="margin:0"><span>Folder</span>
             <select id="d-folder"></select></label>
         </div>
+        <label class="field"><span>Subfolder</span>
+          <select id="d-sub"></select></label>
         <label class="field"><span>Who can see it</span>
           <select id="d-access">${canFile.map(a =>
             `<option value="${a.v}"${a.v === "steering" ? " selected" : ""}>${a.label}</option>`).join("")}</select></label>
@@ -142,14 +172,25 @@ export function render(view, ctx) {
 
   const $ = (id) => document.getElementById(id);
 
-  // Fill the folder picker, keeping whatever was chosen if it still exists.
+  // Fill the folder and subfolder pickers, keeping what was chosen if it
+  // still exists.
+  const drawSubPicker = () => {
+    const sel = $("d-sub"), was = sel.value, subs = subsOf($("d-folder").value);
+    sel.innerHTML = `<option value="">(none)</option>` +
+      subs.map(x => `<option>${esc(x)}</option>`).join("");
+    sel.value = subs.includes(was) ? was : "";
+    sel.disabled = !subs.length;
+  };
   const drawFolderPicker = () => {
     const sel = $("d-folder"), was = sel.value;
     sel.innerHTML = FOLDERS.map(f => `<option>${esc(f)}</option>`).join("");
     if (FOLDERS.includes(was)) sel.value = was;
+    drawSubPicker();
   };
   drawFolderPicker();
+  $("d-folder").addEventListener("change", drawSubPicker);
   const folderNow = () => $("d-folder").value;
+  const subNow = () => $("d-sub").value;
   // Anything not on this person's own list falls back to Steering Group, never up.
   const accessNow = () => canFile.some(a => a.v === $("d-access").value) ? $("d-access").value : "steering";
 
@@ -205,7 +246,7 @@ export function render(view, ctx) {
   }
 
   async function putOne(item) {
-    const { file, folder, note, access } = item;
+    const { file, folder, subfolder, note, access } = item;
     // The uid is in the PATH, not the folder name, because storage rules cannot
     // read Firestore. firestore.rules lets the person who added a document
     // delete it; storage.rules can only agree with that if it can see whose
@@ -229,7 +270,7 @@ export function render(view, ctx) {
     // Upload first, record second. A record pointing at a file that failed to
     // arrive is worse than no record: it looks available and is not.
     await addDoc(collection(db, "documents"), {
-      kind: "file", title: item.title, note: note || "", folder, access, url,
+      kind: "file", title: item.title, note: note || "", folder, subfolder: subfolder || "", access, url,
       storagePath: path,
       fileName: file.name,
       size: file.size,
@@ -272,7 +313,7 @@ export function render(view, ctx) {
 
   // Everything that adds files — the Choose File button and the drop — comes
   // through here, so the size check and the directory check exist once.
-  function accept(files, { folder, access = "steering", note = "", title = null }) {
+  function accept(files, { folder, subfolder = "", access = "steering", note = "", title = null }) {
     // Between batches, clear out what finished. Failures stay on screen —
     // they are the ones somebody still has to do something about.
     if (!working) {
@@ -284,8 +325,10 @@ export function render(view, ctx) {
       ok.push(f);
     }
     for (const f of ok) {
-      queue.push({ file: f, folder, access, note,
-                   title: title || titleFromName(f.name), state: "waiting", pct: 0 });
+      const t = title || titleFromName(f.name);
+      const into = pledgeRule(folder, t, f.name);
+      queue.push({ file: f, folder: into, subfolder: into === folder ? subfolder : "", access, note,
+                   title: t, state: "waiting", pct: 0 });
     }
     drawQueue();
     if (ok.length) runQueue();
@@ -297,7 +340,8 @@ export function render(view, ctx) {
     e.preventDefault();
     const btn = $("d-add"), msg = $("d-msg");
     const title = $("d-title").value.trim();
-    const folder = folderNow();
+    let folder = folderNow();
+    let subfolder = subNow();
     const access = accessNow();
     const note = $("d-note").value.trim();
     msg.hidden = true;
@@ -314,7 +358,9 @@ export function render(view, ctx) {
       btn.disabled = true;
       try {
         await addDoc(collection(db, "documents"), {
-          kind: "link", title, note, folder, access, url,
+          kind: "link", title, note,
+          folder: pledgeRule(folder, title), subfolder: pledgeRule(folder, title) === folder ? subfolder : "",
+          access, url,
           uploadedBy: ctx.user.uid,
           uploadedByName: ctx.user.name || ctx.user.email,
           uploadedAt: serverTimestamp()
@@ -332,7 +378,7 @@ export function render(view, ctx) {
     // its own name, because one title across twenty documents is worse than none.
     if (chosen.length === 1 && !title) return fail("Give it a title.");
     const { tooBig } = accept(chosen, {
-      folder, access, note, title: chosen.length === 1 ? title : null
+      folder, subfolder, access, note, title: chosen.length === 1 ? title : null
     });
     $("d-form").reset(); setMode("file");
     if (tooBig.length) {
@@ -355,7 +401,7 @@ export function render(view, ctx) {
     if (!hasFiles(e)) return;
     e.preventDefault();
     depth++;
-    note.textContent = `They will go in the ${folderNow()} folder, visible to ${accessLabel(accessNow())}.`;
+    note.textContent = `They will go in ${folderNow()}${subNow() ? " / " + subNow() : ""}, visible to ${accessLabel(accessNow())}.`;
     zone.hidden = false;
   };
   const onDragOver = (e) => {
@@ -384,7 +430,7 @@ export function render(view, ctx) {
       d.webkitGetAsEntry().name === f.name));
 
     if (!files.length && !dirs.length) { toast("Nothing came through in that drop."); return; }
-    const { added, tooBig } = accept(files, { folder: folderNow(), access: accessNow() });
+    const { added, tooBig } = accept(files, { folder: folderNow(), subfolder: subNow(), access: accessNow() });
 
     // One note, not a stack of toasts. What was left out is something to read
     // and act on, so it stays on the page rather than fading after three
@@ -428,6 +474,7 @@ export function render(view, ctx) {
     : query(collection(db, "documents"), where("access", "in", canSee));
   const stamp = (r) => r.uploadedAt?.toMillis ? r.uploadedAt.toMillis() : Date.now();
   let rows = [], loaded = false;
+  const openFolders = new Set();
   const stopSnap = onSnapshot(q, (snap) => {
     rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       .sort((a, b) => stamp(b) - stamp(a));
@@ -441,10 +488,7 @@ export function render(view, ctx) {
   // The folder list lives in settings/documents. If it is missing or
   // unreadable, the defaults above stand.
   const stopFolders = onSnapshot(doc(db, "settings", "documents"), (snap) => {
-    const list = snap.exists() ? snap.data().folders : null;
-    FOLDERS = Array.isArray(list) && list.length
-      ? list.filter(f => typeof f === "string" && f.trim()).map(f => f.trim())
-      : [...DEFAULT_FOLDERS];
+    setTree(snap.exists() ? snap.data().folders : null);
     drawFolderPicker();
     drawList();
   }, () => {});
@@ -460,9 +504,8 @@ export function render(view, ctx) {
       return;
     }
 
-    // Grouped in the order the folders are listed above, not in the order
-    // things happened to be uploaded — so the store reads the same way every
-    // time somebody opens it. A folder nobody has used does not appear.
+    // Folders, in the order listed above, each one opening like a real folder
+    // with its subfolders inside. A folder nobody has used does not appear.
     const bag = new Map();
     for (const r of rows) {
       const name = FOLDERS.includes(r.folder) ? r.folder : OTHER;
@@ -472,48 +515,108 @@ export function render(view, ctx) {
     const groups = [...FOLDERS, ...(FOLDERS.includes(OTHER) ? [] : [OTHER])]
       .filter(f => bag.has(f)).map(f => ({ name: f, items: bag.get(f) }));
 
-    list.innerHTML = groups.map(g => `
-      <div style="margin-bottom:22px">
-        <div class="label" style="margin-bottom:8px">${esc(g.name)}</div>
-        <ul class="list">${g.items.map(r => {
-          const mine = r.uploadedBy === ctx.user.uid;
-          return `<li>
-            <div class="item-h">
-              <a class="ttl" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
-              <span class="tag">${r.kind === "link" ? "Link" : esc(sizeOf(r.size) || "File")}</span>
-              ${myTier >= 2 ? `<span class="tag" title="Who can see it">${esc(accessLabel(accessOf(r)))}</span>` : ""}
-              <time>${when(r.uploadedAt)}</time>
-            </div>
-            ${r.note ? `<div class="small muted" style="margin-top:4px">${esc(r.note)}</div>` : ""}
-            <div class="small muted" style="margin-top:4px">
-              ${r.kind === "file" && r.fileName ? esc(r.fileName) + " · " : ""}
-              added by ${esc(r.uploadedByName || "someone")}
-              ${isAdmin
-                ? ` · <label style="font-size:13px">who can see it
-                      <select data-access="${r.id}" style="font-size:13px;padding:1px 4px">${ACCESS.map(a =>
-                        `<option value="${a.v}"${a.v === accessOf(r) ? " selected" : ""}>${a.label}</option>`).join("")}
-                      </select></label>
-                   · <label style="font-size:13px">folder
-                      <select data-move="${r.id}" style="font-size:13px;padding:1px 4px">${
-                        (FOLDERS.includes(r.folder) ? FOLDERS : [...FOLDERS, r.folder || OTHER]).map(f =>
-                        `<option${f === r.folder ? " selected" : ""}>${esc(f)}</option>`).join("")}
-                      </select></label>`
-                : ""}
-              ${(isAdmin || mine)
-                ? ` · <button class="linkish" data-del="${r.id}"
-                      data-path="${esc(r.storagePath || "")}"
-                      data-title="${esc(r.title)}" style="font-size:13px">delete</button>`
-                : ""}
-            </div>
-          </li>`;
-        }).join("")}</ul>
-      </div>`).join("");
+    const item = (r) => {
+      const mine = r.uploadedBy === ctx.user.uid;
+      const fOpts = FOLDERS.includes(r.folder) ? FOLDERS : [...FOLDERS, r.folder || OTHER];
+      const sOpts = subsOf(r.folder);
+      return `<li>
+        <div class="item-h">
+          <a class="ttl" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
+          <span class="tag">${r.kind === "link" ? "Link" : esc(sizeOf(r.size) || "File")}</span>
+          ${myTier >= 2 ? `<span class="tag" title="Who can see it">${esc(accessLabel(accessOf(r)))}</span>` : ""}
+          <time>${when(r.uploadedAt)}</time>
+        </div>
+        ${r.note ? `<div class="small muted" style="margin-top:4px">${esc(r.note)}</div>` : ""}
+        <div class="small muted" style="margin-top:4px">
+          ${r.kind === "file" && r.fileName ? esc(r.fileName) + " · " : ""}
+          added by ${esc(r.uploadedByName || "someone")}
+          ${isAdmin
+            ? ` · <label style="font-size:13px">who can see it
+                  <select data-access="${r.id}" style="font-size:13px;padding:1px 4px">${ACCESS.map(a =>
+                    `<option value="${a.v}"${a.v === accessOf(r) ? " selected" : ""}>${a.label}</option>`).join("")}
+                  </select></label>
+               · <label style="font-size:13px">folder
+                  <select data-move="${r.id}" style="font-size:13px;padding:1px 4px">${fOpts.map(f =>
+                    `<option${f === r.folder ? " selected" : ""}>${esc(f)}</option>`).join("")}
+                  </select></label>
+               ${sOpts.length ? ` · <label style="font-size:13px">subfolder
+                  <select data-sub="${r.id}" style="font-size:13px;padding:1px 4px">
+                    <option value="">(none)</option>${sOpts.map(x =>
+                    `<option${x === r.subfolder ? " selected" : ""}>${esc(x)}</option>`).join("")}
+                  </select></label>` : ""}`
+            : ""}
+          ${(isAdmin || mine)
+            ? ` · <button class="linkish" data-del="${r.id}"
+                  data-path="${esc(r.storagePath || "")}"
+                  data-title="${esc(r.title)}" style="font-size:13px">delete</button>`
+            : ""}
+        </div>
+      </li>`;
+    };
+
+    const folderBox = (g) => {
+      const subs = subsOf(g.name);
+      const loose = g.items.filter(r => !subs.includes(r.subfolder));
+      const inSubs = subs.map(x => ({ name: x, items: g.items.filter(r => r.subfolder === x) }))
+        .filter(x => x.items.length);
+      const id = slug(g.name);
+      return `
+        <details class="d-fold" id="${id}" data-folder="${esc(g.name)}"${openFolders.has(g.name) ? " open" : ""}
+                 style="border:1px solid var(--vox-line, #e5e1dc);border-radius:10px;margin-bottom:12px;padding:0 14px">
+          <summary style="cursor:pointer;padding:12px 0;font-weight:600;list-style-position:inside">
+            &#128193; ${esc(g.name)} <span class="small muted" style="font-weight:400">(${g.items.length})</span>
+          </summary>
+          ${loose.length ? `<ul class="list">${loose.map(item).join("")}</ul>` : ""}
+          ${inSubs.map(x => `
+            <details open style="margin:6px 0 12px 14px">
+              <summary style="cursor:pointer;padding:6px 0;font-weight:600">
+                &#128194; ${esc(x.name)} <span class="small muted" style="font-weight:400">(${x.items.length})</span>
+              </summary>
+              <ul class="list">${x.items.map(item).join("")}</ul>
+            </details>`).join("")}
+        </details>`;
+    };
+
+    list.innerHTML = `
+      <div class="item-h" style="gap:8px;flex-wrap:wrap;margin-bottom:16px">
+        ${groups.map(g => `<button class="vote" type="button" data-jump="${esc(g.name)}">
+          ${esc(g.name)} <span class="muted">${g.items.length}</span></button>`).join("")}
+        <button class="linkish" type="button" id="d-open-all" style="font-size:13px">open all</button>
+        <button class="linkish" type="button" id="d-close-all" style="font-size:13px">close all</button>
+      </div>
+      ${groups.map(folderBox).join("")}`;
+
+    // Remember which folders are open, so a change to one document does not
+    // snap every folder shut.
+    list.querySelectorAll("details.d-fold").forEach(d => d.addEventListener("toggle", () => {
+      if (d.open) openFolders.add(d.dataset.folder); else openFolders.delete(d.dataset.folder);
+    }));
+    list.querySelectorAll("[data-jump]").forEach(b => b.addEventListener("click", () => {
+      const d = list.querySelector(`#${slug(b.dataset.jump)}`);
+      if (!d) return;
+      d.open = true; openFolders.add(b.dataset.jump);
+      d.scrollIntoView({ behavior: "smooth", block: "start" });
+    }));
+    const all = (open) => list.querySelectorAll("details.d-fold").forEach(d => {
+      d.open = open; if (open) openFolders.add(d.dataset.folder); else openFolders.delete(d.dataset.folder);
+    });
+    list.querySelector("#d-open-all").addEventListener("click", () => all(true));
+    list.querySelector("#d-close-all").addEventListener("click", () => all(false));
 
     list.querySelectorAll("[data-move]").forEach(sel => sel.addEventListener("change", async () => {
       sel.disabled = true;
       try {
-        await updateDoc(doc(db, "documents", sel.dataset.move), { folder: sel.value });
+        await updateDoc(doc(db, "documents", sel.dataset.move), { folder: sel.value, subfolder: "" });
+        openFolders.add(sel.value);
         toast(`Moved to ${sel.value}.`);
+      } catch (err) { console.error(err); toast("Could not move that."); sel.disabled = false; }
+    }));
+
+    list.querySelectorAll("[data-sub]").forEach(sel => sel.addEventListener("change", async () => {
+      sel.disabled = true;
+      try {
+        await updateDoc(doc(db, "documents", sel.dataset.sub), { subfolder: sel.value });
+        toast(sel.value ? `Moved to ${sel.value}.` : "Taken out of the subfolder.");
       } catch (err) { console.error(err); toast("Could not move that."); sel.disabled = false; }
     }));
 
