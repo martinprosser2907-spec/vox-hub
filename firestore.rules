@@ -257,10 +257,39 @@ service cloud.firestore {
     // Tier 2 — the Steering Group
     // =======================================================================
 
+    // Each document carries `access`: "everyone", "steering" or "admin".
+    // A document without it is read as "steering", which is what every
+    // document was before levels existed. Anything unrecognised reads as
+    // "admin" — an unexpected value must mean LESS access, never more.
+    function docLevel(a) {
+      return a == 'everyone' ? 1 : a == 'steering' ? 2 : 3;
+    }
+    function accessOf(data) { return data.get('access', 'steering'); }
+
     match /documents/{id} {
-      allow read:   if atLeast(2);
-      allow create: if atLeast(2) && request.resource.data.uploadedBy == uid();
-      allow update: if atLeast(2);
+      // Reading one document: its level decides.
+      allow get:    if atLeast(1) && tier() >= docLevel(accessOf(resource.data));
+      // Listing: VOX lists everything. Anyone else must ASK only for the
+      // levels they may see (where access in [...]); a query that could reach
+      // further is refused. Written without .get() defaults on purpose — a
+      // list rule with a default proved too lenient in the emulator, handing
+      // a steering member Admin-only papers from an unfiltered query. Every
+      // document is written with `access`, so nothing is lost by requiring it.
+      allow list:   if isAdmin()
+                    || (tier() == 2 && resource.data.access in ['everyone', 'steering'])
+                    || (tier() == 1 && resource.data.access == 'everyone');
+      // Steering may file for Everyone or the Steering Group; only VOX may
+      // file something as Admin only.
+      allow create: if atLeast(2)
+                    && request.resource.data.uploadedBy == uid()
+                    && accessOf(request.resource.data) in ['everyone', 'steering', 'admin']
+                    && tier() >= docLevel(accessOf(request.resource.data));
+      // VOX may change anything, including who can see it. Steering may
+      // edit a document it can see but may not change its level.
+      allow update: if isAdmin()
+                    || (atLeast(2)
+                        && tier() >= docLevel(accessOf(resource.data))
+                        && accessOf(request.resource.data) == accessOf(resource.data));
       allow delete: if isAdmin() || resource.data.get('uploadedBy', '') == uid();
     }
 

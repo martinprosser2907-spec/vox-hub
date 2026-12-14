@@ -1,5 +1,5 @@
 // ---------------------------------------------------------------------------
-// Document store — Steering Group and above.
+// Document store — open to everyone in, with each document filed at a level.
 //
 // Papers, minutes and drafts. Files live in Firebase Storage under
 // documents/<uid>/<timestamp>-<name>; the record of each one lives in the
@@ -12,21 +12,41 @@
 // shape of EGBC's resources.html, which has been carrying this for a year.
 //
 // Who can do what — enforced in firestore.rules and storage.rules, not here:
-//   read    steering and above
-//   add     steering and above
+//   read    depends on the document's `access`:
+//             "everyone" -> everyone in (general and above)
+//             "steering" -> steering and above   (the default, and what any
+//                           document without the field is treated as)
+//             "admin"    -> VOX only
+//   add     steering and above; only VOX may file something as "admin"
+//   change  only VOX may change who can see a document
 //   delete  only VOX, or the person who added it
+//
+// The list query has to say which levels it wants. Firestore rules are not
+// filters: a query that COULD return a document the reader may not see is
+// refused outright. So a steering member asks for access in
+// ["everyone","steering"] and VOX asks for everything.
 //
 // Drag and drop: this is the closest the hub gets to a shared folder, and it
 // is deliberately the cheap version of one. Drop files anywhere on the page
 // and they go in, several at a time, each titled from its own filename.
 // ---------------------------------------------------------------------------
 import {
-  db, storage, collection, query, orderBy, onSnapshot, addDoc, doc, deleteDoc,
+  db, storage, collection, query, where, onSnapshot, addDoc, doc, deleteDoc, updateDoc,
   serverTimestamp, storageRef, uploadBytesResumable, getDownloadURL, deleteObject
 } from "../fb.js";
 import { esc, when, toast, tierOf } from "../ui.js";
 
 const FOLDERS = ["Steering Group", "Property", "Legal", "Finance", "The Pledge", "Other"];
+
+// Who can see a document. The order matters: it is the order in the picker.
+const ACCESS = [
+  { v: "everyone", label: "Everyone",       tier: 1 },
+  { v: "steering", label: "Steering Group", tier: 2 },
+  { v: "admin",    label: "Admin only",     tier: 3 }
+];
+const LEVEL = Object.fromEntries(ACCESS.map(a => [a.v, a.tier]));
+const accessOf = (r) => (r && LEVEL[r.access]) ? r.access : "steering";
+const accessLabel = (v) => (ACCESS.find(a => a.v === v) || ACCESS[1]).label;
 const MAX_MB = 25;
 
 const sizeOf = (b) => !b ? "" :
@@ -43,13 +63,18 @@ const safeName = (n) => String(n).replace(/[^\w.\-]/g, "-").slice(0, 120);
 const titleFromName = (n) => String(n).replace(/\.[^.]{1,8}$/, "").replace(/[_-]+/g, " ").trim() || n;
 
 export function render(view, ctx) {
-  const isAdmin = tierOf(ctx.user.tier) >= 3;
+  const myTier  = tierOf(ctx.user.tier);
+  const isAdmin = myTier >= 3;
+  const canAdd  = myTier >= 2;
+  // The levels this person may choose when filing, and may see in the list.
+  const canFile = ACCESS.filter(a => a.tier <= myTier);
+  const canSee  = ACCESS.filter(a => a.tier <= myTier).map(a => a.v);
 
   view.innerHTML = `
-    <div class="card">
+    <div class="card" ${canAdd ? "" : "hidden"}>
       <h2>Add a document</h2>
       <p class="small muted" style="margin-top:-8px">
-        Visible to the Steering Group only. Up to ${MAX_MB}&nbsp;MB a file.
+        Choose who can see each one. Up to ${MAX_MB}&nbsp;MB a file.
         You can also drag files straight onto this page.
       </p>
 
@@ -72,6 +97,9 @@ export function render(view, ctx) {
           <label class="field" style="margin:0"><span>Folder</span>
             <select id="d-folder">${FOLDERS.map(f => `<option>${f}</option>`).join("")}</select></label>
         </div>
+        <label class="field"><span>Who can see it</span>
+          <select id="d-access">${canFile.map(a =>
+            `<option value="${a.v}"${a.v === "steering" ? " selected" : ""}>${a.label}</option>`).join("")}</select></label>
         <label class="field"><span>Note (optional)</span>
           <input type="text" id="d-note" placeholder="What it is, or what changed"></label>
 
@@ -103,6 +131,8 @@ export function render(view, ctx) {
 
   const $ = (id) => document.getElementById(id);
   const folderNow = () => $("d-folder").value;
+  // Anything not on this person's own list falls back to Steering Group, never up.
+  const accessNow = () => canFile.some(a => a.v === $("d-access").value) ? $("d-access").value : "steering";
 
   /* -- file or link ------------------------------------------------------ */
   let mode = "file";
@@ -156,7 +186,7 @@ export function render(view, ctx) {
   }
 
   async function putOne(item) {
-    const { file, folder, note } = item;
+    const { file, folder, note, access } = item;
     // The uid is in the PATH, not the folder name, because storage rules cannot
     // read Firestore. firestore.rules lets the person who added a document
     // delete it; storage.rules can only agree with that if it can see whose
@@ -180,7 +210,7 @@ export function render(view, ctx) {
     // Upload first, record second. A record pointing at a file that failed to
     // arrive is worse than no record: it looks available and is not.
     await addDoc(collection(db, "documents"), {
-      kind: "file", title: item.title, note: note || "", folder, url,
+      kind: "file", title: item.title, note: note || "", folder, access, url,
       storagePath: path,
       fileName: file.name,
       size: file.size,
@@ -223,7 +253,7 @@ export function render(view, ctx) {
 
   // Everything that adds files — the Choose File button and the drop — comes
   // through here, so the size check and the directory check exist once.
-  function accept(files, { folder, note = "", title = null }) {
+  function accept(files, { folder, access = "steering", note = "", title = null }) {
     // Between batches, clear out what finished. Failures stay on screen —
     // they are the ones somebody still has to do something about.
     if (!working) {
@@ -235,7 +265,7 @@ export function render(view, ctx) {
       ok.push(f);
     }
     for (const f of ok) {
-      queue.push({ file: f, folder, note,
+      queue.push({ file: f, folder, access, note,
                    title: title || titleFromName(f.name), state: "waiting", pct: 0 });
     }
     drawQueue();
@@ -249,6 +279,7 @@ export function render(view, ctx) {
     const btn = $("d-add"), msg = $("d-msg");
     const title = $("d-title").value.trim();
     const folder = folderNow();
+    const access = accessNow();
     const note = $("d-note").value.trim();
     msg.hidden = true;
 
@@ -264,7 +295,7 @@ export function render(view, ctx) {
       btn.disabled = true;
       try {
         await addDoc(collection(db, "documents"), {
-          kind: "link", title, note, folder, url,
+          kind: "link", title, note, folder, access, url,
           uploadedBy: ctx.user.uid,
           uploadedByName: ctx.user.name || ctx.user.email,
           uploadedAt: serverTimestamp()
@@ -282,7 +313,7 @@ export function render(view, ctx) {
     // its own name, because one title across twenty documents is worse than none.
     if (chosen.length === 1 && !title) return fail("Give it a title.");
     const { tooBig } = accept(chosen, {
-      folder, note, title: chosen.length === 1 ? title : null
+      folder, access, note, title: chosen.length === 1 ? title : null
     });
     $("d-form").reset(); setMode("file");
     if (tooBig.length) {
@@ -305,7 +336,7 @@ export function render(view, ctx) {
     if (!hasFiles(e)) return;
     e.preventDefault();
     depth++;
-    note.textContent = `They will go in the ${folderNow()} folder.`;
+    note.textContent = `They will go in the ${folderNow()} folder, visible to ${accessLabel(accessNow())}.`;
     zone.hidden = false;
   };
   const onDragOver = (e) => {
@@ -334,7 +365,7 @@ export function render(view, ctx) {
       d.webkitGetAsEntry().name === f.name));
 
     if (!files.length && !dirs.length) { toast("Nothing came through in that drop."); return; }
-    const { added, tooBig } = accept(files, { folder: folderNow() });
+    const { added, tooBig } = accept(files, { folder: folderNow(), access: accessNow() });
 
     // One note, not a stack of toasts. What was left out is something to read
     // and act on, so it stays on the page rather than fading after three
@@ -354,21 +385,32 @@ export function render(view, ctx) {
     if (!added && !say.length) toast("Nothing came through in that drop.");
   };
 
-  addEventListener("dragenter", onDragEnter);
-  addEventListener("dragover",  onDragOver);
-  addEventListener("dragleave", onDragLeave);
-  addEventListener("drop",      onDrop);
+  // Only people who can add get the drop target. Everyone else still gets the
+  // window listeners that stop a stray drop from navigating away from the hub.
+  const swallow = (e) => { if (hasFiles(e)) e.preventDefault(); };
+  addEventListener("dragenter", canAdd ? onDragEnter : swallow);
+  addEventListener("dragover",  canAdd ? onDragOver  : swallow);
+  addEventListener("dragleave", canAdd ? onDragLeave : swallow);
+  addEventListener("drop",      canAdd ? onDrop      : swallow);
 
   const stopDrop = () => {
-    removeEventListener("dragenter", onDragEnter);
-    removeEventListener("dragover",  onDragOver);
-    removeEventListener("dragleave", onDragLeave);
-    removeEventListener("drop",      onDrop);
+    removeEventListener("dragenter", canAdd ? onDragEnter : swallow);
+    removeEventListener("dragover",  canAdd ? onDragOver  : swallow);
+    removeEventListener("dragleave", canAdd ? onDragLeave : swallow);
+    removeEventListener("drop",      canAdd ? onDrop      : swallow);
   };
 
   /* -- the list ---------------------------------------------------------- */
-  const stopSnap = onSnapshot(query(collection(db, "documents"), orderBy("uploadedAt", "desc")), (snap) => {
-    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }));
+  // VOX asks for everything. Anyone else asks only for the levels they may
+  // see — see the note at the top for why the query has to say so. Sorted
+  // here rather than in the query, so no composite index is needed.
+  const q = isAdmin
+    ? collection(db, "documents")
+    : query(collection(db, "documents"), where("access", "in", canSee));
+  const stamp = (r) => r.uploadedAt?.toMillis ? r.uploadedAt.toMillis() : Date.now();
+  const stopSnap = onSnapshot(q, (snap) => {
+    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+      .sort((a, b) => stamp(b) - stamp(a));
     const list = $("d-list");
 
     if (!rows.length) {
@@ -398,12 +440,19 @@ export function render(view, ctx) {
             <div class="item-h">
               <a class="ttl" href="${esc(r.url)}" target="_blank" rel="noopener">${esc(r.title)}</a>
               <span class="tag">${r.kind === "link" ? "Link" : esc(sizeOf(r.size) || "File")}</span>
+              ${myTier >= 2 ? `<span class="tag" title="Who can see it">${esc(accessLabel(accessOf(r)))}</span>` : ""}
               <time>${when(r.uploadedAt)}</time>
             </div>
             ${r.note ? `<div class="small muted" style="margin-top:4px">${esc(r.note)}</div>` : ""}
             <div class="small muted" style="margin-top:4px">
               ${r.kind === "file" && r.fileName ? esc(r.fileName) + " · " : ""}
               added by ${esc(r.uploadedByName || "someone")}
+              ${isAdmin
+                ? ` · <label style="font-size:13px">who can see it
+                      <select data-access="${r.id}" style="font-size:13px;padding:1px 4px">${ACCESS.map(a =>
+                        `<option value="${a.v}"${a.v === accessOf(r) ? " selected" : ""}>${a.label}</option>`).join("")}
+                      </select></label>`
+                : ""}
               ${(isAdmin || mine)
                 ? ` · <button class="linkish" data-del="${r.id}"
                       data-path="${esc(r.storagePath || "")}"
@@ -413,6 +462,14 @@ export function render(view, ctx) {
           </li>`;
         }).join("")}</ul>
       </div>`).join("");
+
+    list.querySelectorAll("[data-access]").forEach(sel => sel.addEventListener("change", async () => {
+      sel.disabled = true;
+      try {
+        await updateDoc(doc(db, "documents", sel.dataset.access), { access: sel.value });
+        toast(`Now visible to ${accessLabel(sel.value)}.`);
+      } catch (err) { console.error(err); toast("Could not change who can see that."); sel.disabled = false; }
+    }));
 
     list.querySelectorAll("[data-del]").forEach(b => b.addEventListener("click", async () => {
       if (!window.confirm(`Delete "${b.dataset.title}"? This cannot be undone.`)) return;

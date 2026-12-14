@@ -491,6 +491,71 @@ describe("deleting a document", () => {
   });
 });
 
+/* ========================================================================= */
+describe("document access levels", () => {
+
+  const seedDocs = () => seed(async db => {
+    await setDoc(doc(db, "documents/ev"), { title: "Intro deck", uploadedBy: "u-admin", access: "everyone" });
+    await setDoc(doc(db, "documents/sg"), { title: "SG pack", uploadedBy: "u-admin", access: "steering" });
+    await setDoc(doc(db, "documents/ad"), { title: "Grant draft", uploadedBy: "u-admin", access: "admin" });
+    await setDoc(doc(db, "documents/old"), { title: "Before levels", uploadedBy: "u-admin" });
+    await setDoc(doc(db, "documents/odd"), { title: "Typo", uploadedBy: "u-admin", access: "Everyone!" });
+  });
+
+  test("general sees Everyone documents and nothing else", async () => {
+    await seedDocs();
+    await assertSucceeds(getDoc(doc(general(), "documents/ev")));
+    await assertFails(getDoc(doc(general(), "documents/sg")));
+    await assertFails(getDoc(doc(general(), "documents/ad")));
+    await assertFails(getDoc(doc(general(), "documents/old")));
+  });
+
+  test("steering sees Everyone and Steering, and a document with no level", async () => {
+    await seedDocs();
+    await assertSucceeds(getDoc(doc(steering(), "documents/ev")));
+    await assertSucceeds(getDoc(doc(steering(), "documents/sg")));
+    await assertSucceeds(getDoc(doc(steering(), "documents/old")));
+    await assertFails(getDoc(doc(steering(), "documents/ad")));
+  });
+
+  test("an unrecognised level is treated as Admin only", async () => {
+    await seedDocs();
+    await assertFails(getDoc(doc(steering(), "documents/odd")));
+    await assertSucceeds(getDoc(doc(admin(), "documents/odd")));
+  });
+
+  test("the list query works only when it asks for levels the reader may see", async () => {
+    await seedDocs();
+    const c = (db) => collection(db, "documents");
+    await assertSucceeds(getDocs(query(c(general()), where("access", "in", ["everyone"]))));
+    await assertFails(getDocs(query(c(general()), where("access", "in", ["everyone", "steering"]))));
+    await assertSucceeds(getDocs(query(c(steering()), where("access", "in", ["everyone", "steering"]))));
+    // An unfiltered query by steering must never hand back an Admin-only document.
+    await assertFails(getDocs(c(steering())));
+    await assertFails(getDocs(c(general())));
+    await assertFails(getDocs(query(c(steering()), where("access", "in", ["steering", "admin"]))));
+    await assertSucceeds(getDocs(c(admin())));
+  });
+
+  test("steering may not file a document as Admin only; VOX may", async () => {
+    await assertFails(setDoc(doc(steering(), "documents/n1"),
+      { title: "Mine", uploadedBy: "u-steer", access: "admin" }));
+    await assertSucceeds(setDoc(doc(steering(), "documents/n2"),
+      { title: "Mine", uploadedBy: "u-steer", access: "everyone" }));
+    await assertFails(setDoc(doc(steering(), "documents/n3"),
+      { title: "Mine", uploadedBy: "u-steer", access: "nonsense" }));
+    await assertSucceeds(setDoc(doc(admin(), "documents/n4"),
+      { title: "Ours", uploadedBy: "u-admin", access: "admin" }));
+  });
+
+  test("only VOX may change who can see a document", async () => {
+    await seedDocs();
+    await assertFails(updateDoc(doc(steering(), "documents/sg"), { access: "everyone" }));
+    await assertFails(updateDoc(doc(steering(), "documents/ev"), { access: "admin" }));
+    await assertSucceeds(updateDoc(doc(admin(), "documents/sg"), { access: "admin" }));
+  });
+});
+
 /* =========================================================================
    VOX eSign lives in this same project.
 
