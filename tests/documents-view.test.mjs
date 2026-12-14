@@ -119,6 +119,43 @@ describe("folders", () => {
   });
 });
 
+describe("search", () => {
+  const search = (v, text) => {
+    const box = v.querySelector("#d-search"); box.value = text;
+    box.dispatchEvent(new Event("input"));
+    return [...v.querySelectorAll("#d-list .ttl")].map(a => a.textContent);
+  };
+
+  it("finds documents by any word, across folders, and says where they live", () => {
+    const v = show("admin");
+    expect(search(v, "grant")).toEqual(["Grant draft"]);
+    expect(v.querySelector("#d-list").textContent).toContain("Funding and finance");
+  });
+
+  it("matches folder and subfolder names, and needs every word", () => {
+    const v = show("admin");
+    expect(search(v, "steering packs")).toEqual(["SG pack"]);
+    expect(search(v, "pack grant")).toEqual([]);
+    expect(v.querySelector("#d-list").textContent).toContain("Nothing matches");
+  });
+
+  it("goes back to the folders when the search is cleared", () => {
+    const v = show("admin");
+    search(v, "grant");
+    search(v, "");
+    expect(v.querySelectorAll("details.d-fold").length).toBe(4);
+  });
+
+  it("move controls still work on a search result", async () => {
+    const v = show("admin");
+    search(v, "intro");
+    const sel = v.querySelector('[data-move="c"]');
+    sel.value = "Branding"; sel.dispatchEvent(new Event("change"));
+    await new Promise(r => setTimeout(r, 0));
+    expect(globalThis.__UPDATES).toContainEqual(["documents/c", { folder: "Branding", subfolder: "" }]);
+  });
+});
+
 describe("levels", () => {
   it("VOX lists everything and can file at all three levels", () => {
     const v = show("admin");

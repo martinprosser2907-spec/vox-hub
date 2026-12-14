@@ -155,7 +155,11 @@ export function render(view, ctx) {
       <div id="d-queue" hidden style="margin-top:16px"></div>
     </div>
 
-    <div class="card"><h2>The store</h2><div id="d-list"></div></div>
+    <div class="card"><h2>The store</h2>
+      <label class="field" style="margin-bottom:14px"><span>Search</span>
+        <input type="search" id="d-search" placeholder="Type any word: a title, a file name, a folder, a note"
+               autocomplete="off"></label>
+      <div id="d-list"></div></div>
 
     <div class="dropzone" id="d-drop" hidden aria-hidden="true">
       <div class="dropzone-inner">
@@ -189,6 +193,10 @@ export function render(view, ctx) {
   };
   drawFolderPicker();
   $("d-folder").addEventListener("change", drawSubPicker);
+  $("d-search").addEventListener("input", () => drawList());
+  $("d-search").addEventListener("keydown", (e) => {
+    if (e.key === "Escape") { e.target.value = ""; drawList(); }
+  });
   const folderNow = () => $("d-folder").value;
   const subNow = () => $("d-sub").value;
   // Anything not on this person's own list falls back to Steering Group, never up.
@@ -577,6 +585,25 @@ export function render(view, ctx) {
         </details>`;
     };
 
+    // Searching: every word typed must appear somewhere in the title, note,
+    // file name, folder or subfolder. Results come as one flat list with
+    // where each one lives, so a person looking for one thing finds it
+    // without opening folders.
+    const words = ($("d-search")?.value || "").toLowerCase().split(/\s+/).filter(Boolean);
+    if (words.length) {
+      const hay = (r) => [r.title, r.note, r.fileName, r.folder, r.subfolder]
+        .map(x => String(x || "").toLowerCase()).join(" ");
+      const hits = rows.filter(r => { const h = hay(r); return words.every(w => h.includes(w)); });
+      list.innerHTML = hits.length
+        ? `<p class="small muted" style="margin:0 0 10px">${hits.length} found</p>
+           <ul class="list">${hits.map(r => item(r).replace("<li>",
+             `<li><div class="small muted" style="margin-bottom:2px">&#128193; ${esc(FOLDERS.includes(r.folder) ? r.folder : OTHER)}${
+               r.subfolder ? " &rsaquo; " + esc(r.subfolder) : ""}</div>`)).join("")}</ul>`
+        : `<p class="muted">Nothing matches "${esc(words.join(" "))}".</p>`;
+      wire();
+      return;
+    }
+
     list.innerHTML = `
       <div class="item-h" style="gap:8px;flex-wrap:wrap;margin-bottom:16px">
         ${groups.map(g => `<button class="vote" type="button" data-jump="${esc(g.name)}">
@@ -603,6 +630,12 @@ export function render(view, ctx) {
     list.querySelector("#d-open-all").addEventListener("click", () => all(true));
     list.querySelector("#d-close-all").addEventListener("click", () => all(false));
 
+    wire();
+  }
+
+  // Hook up the controls on whatever drawList just drew.
+  function wire() {
+    const list = $("d-list");
     list.querySelectorAll("[data-move]").forEach(sel => sel.addEventListener("change", async () => {
       sel.disabled = true;
       try {
