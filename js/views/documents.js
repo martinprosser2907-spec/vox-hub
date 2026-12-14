@@ -36,7 +36,18 @@ import {
 } from "../fb.js";
 import { esc, when, toast, tierOf } from "../ui.js";
 
-const FOLDERS = ["Steering Group", "Property", "Legal", "Finance", "The Pledge", "Other"];
+// The folders, in the order the store shows them. This is only the starting
+// list: VOX can change it without a deploy by editing settings/documents
+// ({ folders: [...] }) — the page listens to that document and redraws.
+// A document filed under a folder that is no longer on the list is shown
+// under "Other", never lost.
+const DEFAULT_FOLDERS = [
+  "Meetings and papers", "Governance", "The Pledge", "Property",
+  "Funding and finance", "Plans and timelines", "Proposals and concept",
+  "Presentations", "Brand", "Archive"
+];
+let FOLDERS = [...DEFAULT_FOLDERS];
+const OTHER = "Other";
 
 // Who can see a document. The order matters: it is the order in the picker.
 const ACCESS = [
@@ -95,7 +106,7 @@ export function render(view, ctx) {
           <label class="field" style="margin:0"><span>Title</span>
             <input type="text" id="d-title" placeholder="Heads of terms, draft 3"></label>
           <label class="field" style="margin:0"><span>Folder</span>
-            <select id="d-folder">${FOLDERS.map(f => `<option>${f}</option>`).join("")}</select></label>
+            <select id="d-folder"></select></label>
         </div>
         <label class="field"><span>Who can see it</span>
           <select id="d-access">${canFile.map(a =>
@@ -130,6 +141,14 @@ export function render(view, ctx) {
     </div>`;
 
   const $ = (id) => document.getElementById(id);
+
+  // Fill the folder picker, keeping whatever was chosen if it still exists.
+  const drawFolderPicker = () => {
+    const sel = $("d-folder"), was = sel.value;
+    sel.innerHTML = FOLDERS.map(f => `<option>${esc(f)}</option>`).join("");
+    if (FOLDERS.includes(was)) sel.value = was;
+  };
+  drawFolderPicker();
   const folderNow = () => $("d-folder").value;
   // Anything not on this person's own list falls back to Steering Group, never up.
   const accessNow = () => canFile.some(a => a.v === $("d-access").value) ? $("d-access").value : "steering";
@@ -408,9 +427,30 @@ export function render(view, ctx) {
     ? collection(db, "documents")
     : query(collection(db, "documents"), where("access", "in", canSee));
   const stamp = (r) => r.uploadedAt?.toMillis ? r.uploadedAt.toMillis() : Date.now();
+  let rows = [], loaded = false;
   const stopSnap = onSnapshot(q, (snap) => {
-    const rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
+    rows = snap.docs.map(d => ({ id: d.id, ...d.data() }))
       .sort((a, b) => stamp(b) - stamp(a));
+    loaded = true;
+    drawList();
+  }, (err) => {
+    $("d-list").innerHTML =
+      `<p class="muted small">Could not load. ${esc(err.message || "")}</p>`;
+  });
+
+  // The folder list lives in settings/documents. If it is missing or
+  // unreadable, the defaults above stand.
+  const stopFolders = onSnapshot(doc(db, "settings", "documents"), (snap) => {
+    const list = snap.exists() ? snap.data().folders : null;
+    FOLDERS = Array.isArray(list) && list.length
+      ? list.filter(f => typeof f === "string" && f.trim()).map(f => f.trim())
+      : [...DEFAULT_FOLDERS];
+    drawFolderPicker();
+    drawList();
+  }, () => {});
+
+  function drawList() {
+    if (!loaded) return;
     const list = $("d-list");
 
     if (!rows.length) {
@@ -425,11 +465,12 @@ export function render(view, ctx) {
     // time somebody opens it. A folder nobody has used does not appear.
     const bag = new Map();
     for (const r of rows) {
-      const name = FOLDERS.includes(r.folder) ? r.folder : "Other";
+      const name = FOLDERS.includes(r.folder) ? r.folder : OTHER;
       if (!bag.has(name)) bag.set(name, []);
       bag.get(name).push(r);
     }
-    const groups = FOLDERS.filter(f => bag.has(f)).map(f => ({ name: f, items: bag.get(f) }));
+    const groups = [...FOLDERS, ...(FOLDERS.includes(OTHER) ? [] : [OTHER])]
+      .filter(f => bag.has(f)).map(f => ({ name: f, items: bag.get(f) }));
 
     list.innerHTML = groups.map(g => `
       <div style="margin-bottom:22px">
@@ -451,6 +492,11 @@ export function render(view, ctx) {
                 ? ` · <label style="font-size:13px">who can see it
                       <select data-access="${r.id}" style="font-size:13px;padding:1px 4px">${ACCESS.map(a =>
                         `<option value="${a.v}"${a.v === accessOf(r) ? " selected" : ""}>${a.label}</option>`).join("")}
+                      </select></label>
+                   · <label style="font-size:13px">folder
+                      <select data-move="${r.id}" style="font-size:13px;padding:1px 4px">${
+                        (FOLDERS.includes(r.folder) ? FOLDERS : [...FOLDERS, r.folder || OTHER]).map(f =>
+                        `<option${f === r.folder ? " selected" : ""}>${esc(f)}</option>`).join("")}
                       </select></label>`
                 : ""}
               ${(isAdmin || mine)
@@ -462,6 +508,14 @@ export function render(view, ctx) {
           </li>`;
         }).join("")}</ul>
       </div>`).join("");
+
+    list.querySelectorAll("[data-move]").forEach(sel => sel.addEventListener("change", async () => {
+      sel.disabled = true;
+      try {
+        await updateDoc(doc(db, "documents", sel.dataset.move), { folder: sel.value });
+        toast(`Moved to ${sel.value}.`);
+      } catch (err) { console.error(err); toast("Could not move that."); sel.disabled = false; }
+    }));
 
     list.querySelectorAll("[data-access]").forEach(sel => sel.addEventListener("change", async () => {
       sel.disabled = true;
@@ -489,10 +543,7 @@ export function render(view, ctx) {
         toast("Deleted.");
       } catch (err) { console.error(err); toast("Could not delete that."); b.disabled = false; }
     }));
-  }, (err) => {
-    $("d-list").innerHTML =
-      `<p class="muted small">Could not load. ${esc(err.message || "")}</p>`;
-  });
+  }
 
-  return () => { stopDrop(); stopSnap(); };
+  return () => { stopDrop(); stopSnap(); stopFolders(); };
 }
