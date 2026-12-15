@@ -115,11 +115,27 @@ input.code{font-family:var(--vox-mono);font-size:27px;letter-spacing:.34em;text-
   border-radius:var(--vox-radius-pill);background:var(--vox-grey-10);color:var(--vox-muted)}
 .tag.brick{background:var(--vox-brick-25);color:var(--vox-brick-ink)}
 
-.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(210px,1fr));gap:14px}
-.gallery figure{margin:0;background:var(--vox-paper);border:var(--vox-border);
-  border-radius:var(--vox-radius-card);overflow:hidden}
+/* ---- photo gallery: each photo in a frame -------------------------------
+   A thin dark frame, a white mount inside it, and a soft shadow, like a
+   picture on a wall. Every other one leans a little; it straightens and lifts
+   when you point at it. The caption sits on the mount, under the photo. */
+.gallery{display:grid;grid-template-columns:repeat(auto-fill,minmax(230px,1fr));gap:30px 26px;
+  padding:10px 4px 6px}
+.gallery figure{margin:0;background:#fff;padding:12px 12px 0;border:6px solid #2b2b2b;
+  border-radius:3px;box-shadow:0 1px 2px rgba(0,0,0,.18),0 10px 22px rgba(0,0,0,.16);
+  transform:rotate(var(--tilt,0deg));transition:transform .2s ease,box-shadow .2s ease}
+.gallery figure:nth-child(4n+1){--tilt:-1.3deg}
+.gallery figure:nth-child(4n+2){--tilt:.9deg}
+.gallery figure:nth-child(4n+3){--tilt:-.5deg}
+.gallery figure:nth-child(4n+4){--tilt:1.4deg}
+.gallery figure:hover{transform:rotate(0) scale(1.03);
+  box-shadow:0 2px 4px rgba(0,0,0,.2),0 16px 32px rgba(0,0,0,.2)}
+.gallery a{display:block;box-shadow:inset 0 0 0 1px rgba(0,0,0,.12)}
 .gallery img{width:100%;aspect-ratio:4/3;object-fit:cover;display:block;background:var(--vox-grey-10)}
-.gallery figcaption{padding:10px 12px;font-size:13px;color:var(--vox-muted)}
+.gallery figcaption{padding:10px 2px 12px;font-size:13px;line-height:1.35;color:var(--vox-ink, #2b2b2b);
+  text-align:center}
+.gallery figcaption .d{display:block;margin-top:3px;font-size:11.5px;color:var(--vox-muted)}
+@media (prefers-reduced-motion:reduce){.gallery figure{transition:none}}
 
 /* ---- page hero ----------------------------------------------------------
    A picture at the top of a card, running to the card's edges rather than
