@@ -109,10 +109,23 @@ export function render(view, ctx) {
   const canFile = ACCESS.filter(a => a.tier <= myTier);
   const canSee  = ACCESS.filter(a => a.tier <= myTier).map(a => a.v);
 
+  // The "Add a document" form starts folded away, so the store itself is the
+  // first thing on the page. One button opens it and closes it again. Dragging
+  // files onto the page still works while it is folded: the upload list and
+  // any message sit outside the folded part, so you can always see them.
   view.innerHTML = `
     <div class="card" ${canAdd ? "" : "hidden"}>
-      <h2>Add a document</h2>
-      <p class="small muted" style="margin-top:-8px">
+      <div class="item-h" style="gap:12px;align-items:center">
+        <h2 style="margin:0">Add a document</h2>
+        <button class="vote" id="d-toggle" type="button" aria-expanded="false"
+                aria-controls="d-add-body" style="margin-left:auto">+ Open</button>
+      </div>
+      <p class="small muted" id="d-folded-note" style="margin:8px 0 0">
+        Open this to upload a file or add a link, or just drag files onto the page.
+      </p>
+
+      <div id="d-add-body" hidden style="margin-top:14px">
+      <p class="small muted" style="margin-top:0">
         Choose who can see each one. Up to ${MAX_MB}&nbsp;MB a file.
         You can also drag files straight onto this page.
       </p>
@@ -151,6 +164,7 @@ export function render(view, ctx) {
 
         <button class="btn" id="d-add">Add it</button>
       </form>
+      </div>
       <div id="d-msg" hidden></div>
       <div id="d-queue" hidden style="margin-top:16px"></div>
     </div>
@@ -217,6 +231,20 @@ export function render(view, ctx) {
   };
   $("tab-file").addEventListener("click", () => setMode("file"));
   $("tab-link").addEventListener("click", () => setMode("link"));
+
+  /* -- open and close the form ------------------------------------------- */
+  const setOpen = (open) => {
+    $("d-add-body").hidden = !open;
+    $("d-folded-note").hidden = open;
+    $("d-toggle").setAttribute("aria-expanded", String(open));
+    $("d-toggle").textContent = open ? "− Close" : "+ Open";
+    $("d-toggle").classList.toggle("on", open);
+  };
+  $("d-toggle").addEventListener("click", () => {
+    const open = $("d-add-body").hidden;
+    setOpen(open);
+    if (open) $("d-title").focus();
+  });
 
   /* -- the upload queue --------------------------------------------------
      One file at a time, on purpose. Twenty parallel uploads on a village
@@ -373,7 +401,7 @@ export function render(view, ctx) {
           uploadedByName: ctx.user.name || ctx.user.email,
           uploadedAt: serverTimestamp()
         });
-        $("d-form").reset(); setMode("link");
+        $("d-form").reset(); setMode("link"); setOpen(false);
         toast("Added.");
       } catch (err) { console.error(err); return fail("Could not save that. " + (err.message || "")); }
       btn.disabled = false;
@@ -389,6 +417,9 @@ export function render(view, ctx) {
       folder, subfolder, access, note, title: chosen.length === 1 ? title : null
     });
     $("d-form").reset(); setMode("file");
+    // Fold the form away once the files are on their way; the upload list
+    // stays in view below the button. Kept open if something was left out.
+    if (!tooBig.length) setOpen(false);
     if (tooBig.length) {
       return fail(tooBig.length === 1
         ? `${tooBig[0].name} is ${sizeOf(tooBig[0].size)}. The limit is ${MAX_MB} MB.`
